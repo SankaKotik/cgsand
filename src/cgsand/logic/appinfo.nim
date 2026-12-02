@@ -23,7 +23,7 @@ proc extractNimbleVersion(): string =
 const appVersion* = extractNimbleVersion()
 const maintainers* = """
 levovix  xlevovix@gmail.com
-SankaKotik
+SankaKotik sankassc4@gmail.com
 Nupox
 Alena-png
 starsashik

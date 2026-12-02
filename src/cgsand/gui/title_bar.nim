@@ -585,12 +585,17 @@ method init*(this: TitleBar) =
           font = font_default.withSize(14)
           color = binding: colorTheme[].fgMuted
 
-        - UiText.new:
+        - ScrollArea.new:
           left = parent.left + 14
-          centerY = parent.top + 100
-          text = maintainers
-          font = font_default.withSize(14)
-          color = binding: colorTheme[].sText
+          right = parent.right - 14
+          top = parent.top + 86
+          bottom = parent.top + 124
+
+          - UiText.new:
+            this.left = parent.left
+            text = maintainers
+            font = font_default.withSize(12)
+            color = binding: colorTheme[].sText
 
         - UiText.new:
           left = parent.left + 14
@@ -602,7 +607,7 @@ method init*(this: TitleBar) =
         - ScrollArea.new:
           left = parent.left + 14
           right = parent.right - 14
-          top = parent.top + 166
+          top = parent.top + 152
           bottom = parent.bottom - 14
 
           - UiText.new:
