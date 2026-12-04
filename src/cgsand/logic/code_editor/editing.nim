@@ -198,3 +198,43 @@ proc moveLinesDown*(arr: CodeArrangement) =
     let selr = arr.cursors[cursorI].selectionBounds(arr.selectionMode)
     moveLinesDown(arr, selr)
 
+proc firstNonWhitespaceRune(line: CodeArrangementLine): int =
+  while result < line.runes.len and line.runes[result].isWhiteSpace:
+    inc result
+
+
+proc toggleComments*(arr: CodeArrangement) =
+  ## Ctrl+/: comment out or uncomment the lines containing cursors or
+  ## selections. The editor is Nim-only, so the comment marker is "#".
+  let lineIs = arr.allSelectedLineNumbers
+  if lineIs.len == 0: return
+
+  # uncomment when every non-empty line is already commented, otherwise
+  # comment every line (VS Code behaviour for a mixed selection)
+  var allCommented = true
+  for lineI in lineIs:
+    let line = arr.lines[lineI]
+    if line.isEmpty: continue
+    let col = line.firstNonWhitespaceRune
+    if col >= line.runes.len or line.runes[col] != Rune('#'):
+      allCommented = false
+      break
+
+  if allCommented:
+    # drop "#" and one following space or tab
+    for lineI in lineIs:
+      let line = arr.lines[lineI]
+      if line.isEmpty: continue
+      let col = line.firstNonWhitespaceRune
+      if col >= line.runes.len or line.runes[col] != Rune('#'): continue
+      var delTo = col + 1
+      if delTo < line.runes.len and (line.runes[delTo] == Rune(' ') or line.runes[delTo] == Rune('\t')):
+        inc delTo
+      arr.deleteAt(lineI, col, lineI, delTo)
+  else:
+    # insert "# " at the first non-whitespace character of every line
+    for lineI in lineIs:
+      let col = arr.lines[lineI].firstNonWhitespaceRune
+      arr.insertAt(lineI, col, "# ".toRunes)
+
+  arr.collapseDuplicatedCursors()

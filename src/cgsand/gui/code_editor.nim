@@ -1258,6 +1258,10 @@ proc toggleSelectionMode(this: CodeEditorContent) =
     of BlockSelection: LineSelection
   redraw(this)
 
+proc toggleLineComments(this: CodeEditorContent) =
+  edit this:
+    this.arrangement.toggleComments()
+
 
 proc foldableLineAtY(this: CodeEditorContent, y: float32): int =
   ## index of the visible line whose fold toggle arrow is at local y, -1 if none
@@ -1441,6 +1445,11 @@ method init*(this: CodeEditorContent) =
 
     - (shortcut(["Ctrl+B"], "edit.toggleBlockSelection", "Toggle block selection", context = scWidgetWithChildren)):
       on this.activated: root.toggleSelectionMode()
+
+    # on some keyboard layouts "/" is typed with Shift, so both sequences are
+    # registered; matchesShortcut requires an exact modifier match
+    - (shortcut(["Ctrl+/", "Ctrl+Shift+/"], "edit.toggleComment", "Toggle line comment", context = scWidgetWithChildren)):
+      on this.activated: root.toggleLineComments()
 
 proc open*(this: CodeEditor, target: Location) =
   setFocus this.content

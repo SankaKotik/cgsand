@@ -54,6 +54,8 @@ proc keySequence*(s: string): set[Key] =
         result.incl Key(ord(Key.n1) + ord(t[0]) - ord('1'))
       elif t == "0":
         result.incl Key.n0
+      elif t == "/":
+        result.incl Key.slash
       elif t.len >= 2 and t[0] == 'f' and t[1 .. ^1].allIt(it in {'0' .. '9'}):
         let n = t[1 .. ^1].parseInt
         if n in 1 .. 15:
@@ -202,6 +204,7 @@ proc keyDisplay(k: Key): string =
   of Key.pageDown: "PageDown"
   of Key.home: "Home"
   of Key.End: "End"
+  of Key.slash: "/"
   else:
     let name = $k
     if name.len == 1:

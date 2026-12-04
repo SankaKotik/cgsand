@@ -38,6 +38,9 @@
     },
     "Find previous": {
       "": "Предыдущее совпадение"
+    },
+    "Toggle line comment": {
+      "": "Закомментировать/раскомментировать строку"
     }
   },
   "src/cgsand/gui/scene_tree.nim": {
