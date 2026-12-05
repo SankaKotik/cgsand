@@ -1,6 +1,6 @@
 import std/[sets, os, strutils, times]
 import pkg/[vmath, chroma]
-import pkg/toscel/[focus]
+import pkg/toscel/[contextMenu, focus, menuBar]
 import pkg/sigui/[uibase, events, scrollArea, mouseArea]
 import pkg/sigui/rendering/rice_backend
 import pkg/rice/[paths, contextutils]
@@ -14,15 +14,6 @@ type
     charDrag
     wordDrag
     lineDrag
-
-  ContextMenu* = ref object of MouseArea
-    ## fullscreen transparent area hosting the editor context menu panel.
-    ## It is created on first use, stays alive afterwards and is only shown
-    ## and hidden by toggling visibility, so it is never deleted while its
-    ## own event handlers are running.
-    editor: CodeEditorContent
-    menuX*, menuY*: Property[float32]
-    cutEnabled*, copyEnabled*, pasteEnabled*: Property[bool]
 
   ShownDiagnostic* = object
     ## a compiler diagnostic prepared for rendering in the editor
@@ -145,14 +136,10 @@ const NimsuggestRestartCooldown = 3.0'f32
   ## minimum time between nimsuggest spawns, so a crashing process is not
   ## restarted on every frame
 const MaxUndoHistory = 15
-const ContextMenuItemH = 24'f32
-const ContextMenuWidth = 130'f32
-const ContextMenuHeight = 3'f32 * ContextMenuItemH
 
 
 registerComponent CodeEditor
 registerComponent CodeEditorContent
-registerComponent ContextMenu
 
 
 
@@ -965,163 +952,50 @@ proc pasteClipboard(this: CodeEditorContent) =
     edit this: this.arrangement.insert(text)
 
 
-proc contextMenuItemActivated(this: CodeEditorContent, itemI: int) =
-  case itemI
-  of 0: this.cutSelection()
-  of 1: this.copySelection()
-  of 2: this.pasteClipboard()
-  else: discard
-
-
 proc contextMenuOpen*(this: CodeEditorContent): bool =
-  this.contextMenu != nil and this.contextMenu.visibility[] == visible
+  this.contextMenu != nil and this.contextMenu.opened[]
 
 
 proc closeContextMenu(this: CodeEditorContent) =
   if this.contextMenu != nil:
-    this.contextMenu.visibility[] = collapsed
+    this.contextMenu.close()
 
 
 proc openContextMenu(this: CodeEditorContent, globalPos: Vec2) =
   if this.root == nil: return
   if this.arrangement == nil: return
 
-  let menuPos = vec2(
-    globalPos.x.clamp(0'f32, max(this.root.w[] - ContextMenuWidth, 0'f32)),
-    globalPos.y.clamp(0'f32, max(this.root.h[] - ContextMenuHeight, 0'f32)),
-  )
-
+  # the menu is created on first use and added to the window root, so it is
+  # positioned in window coordinates and drawn above all other content
   if this.contextMenu == nil:
-    let menu = ContextMenu.new()
-    menu.editor = this
-    this.root.addChild(menu)
-    initIfNeeded(menu)
-    this.contextMenu = menu
+    this.contextMenu = ContextMenu.new()
+    this.root.addChild(this.contextMenu)
+    initIfNeeded(this.contextMenu)
 
-    menu.makeLayout:
-      x = 0
-      y = 0
-      w = binding: parent.w[]
-      h = binding: parent.h[]
-      visibility = collapsed
+  let hasSelection = this.arrangement.selectedText().len > 0
+  let hasClipboard = this.getClipboardText().len > 0
+  let noSelection = proc(): bool = not hasSelection
 
-      # invisible fullscreen area: closes the menu when the user clicks or
-      # scrolls outside of it, while letting the events reach other components
-      acceptedButtons = {MouseButton.left, MouseButton.middle, MouseButton.right}
-      allowEventFallthrough = true
-
-      on this.pressed[] == true:
-        let p = this.mouseXy[]
-        if not (p.x in root.menuX[] .. root.menuX[] + ContextMenuWidth and
-            p.y in root.menuY[] .. root.menuY[] + ContextMenuHeight):
-          root.editor.closeContextMenu()
-
-      on this.scrolled:
-        root.editor.closeContextMenu()
-
-      - UiRect.new:
-        x = binding: root.menuX[]
-        y = binding: root.menuY[]
-        w = ContextMenuWidth
-        h = ContextMenuHeight
-        radius = 4
-        color = colorTheme[].bgExplorer
-
-      # menu items; enabled state is a property of the menu, so bindings
-      # built from it track its changes
-      # (each item claims the default cursor, so the text cursor of the
-      # editor under the menu doesn't show through it)
-      - MouseArea.new:
-        x = binding: root.menuX[]
-        y = binding: root.menuY[]
-        w = ContextMenuWidth
-        h = ContextMenuItemH
-        cursor = (ref Cursor)(kind: builtin, builtin: BuiltinCursor.arrow)
-
-        - UiRect.new:
-          this.fill(parent)
-          radius = 2
-          color = binding:
-            if parent.hovered[] and root.cutEnabled[]: colorTheme[].bgSelection
-            else: color(0'f32, 0'f32, 0'f32, 0'f32)
-
-        - UiText.new:
-          x = 10
-          centerY = parent.center
-          text = binding: locale[].tr"Cut"
-          font = font_monospace.withSize(12)
-          color = binding:
-            if root.cutEnabled[]: colorTheme[].sText
-            else: colorTheme[].sLineNumber
-
-        on this.clicked:
-          if root.cutEnabled[]:
-            root.editor.contextMenuItemActivated(0)
-            root.editor.closeContextMenu()
-
-      - MouseArea.new:
-        x = binding: root.menuX[]
-        y = binding: root.menuY[] + ContextMenuItemH
-        w = ContextMenuWidth
-        h = ContextMenuItemH
-        cursor = (ref Cursor)(kind: builtin, builtin: BuiltinCursor.arrow)
-
-        - UiRect.new:
-          this.fill(parent)
-          radius = 2
-          color = binding:
-            if parent.hovered[] and root.copyEnabled[]: colorTheme[].bgSelection
-            else: color(0'f32, 0'f32, 0'f32, 0'f32)
-
-        - UiText.new:
-          x = 10
-          centerY = parent.center
-          text = binding: locale[].tr"Copy"
-          font = font_monospace.withSize(12)
-          color = binding:
-            if root.copyEnabled[]: colorTheme[].sText
-            else: colorTheme[].sLineNumber
-
-        on this.clicked:
-          if root.copyEnabled[]:
-            root.editor.contextMenuItemActivated(1)
-            root.editor.closeContextMenu()
-
-      - MouseArea.new:
-        x = binding: root.menuX[]
-        y = binding: root.menuY[] + 2 * ContextMenuItemH
-        w = ContextMenuWidth
-        h = ContextMenuItemH
-        cursor = (ref Cursor)(kind: builtin, builtin: BuiltinCursor.arrow)
-
-        - UiRect.new:
-          this.fill(parent)
-          radius = 2
-          color = binding:
-            if parent.hovered[] and root.pasteEnabled[]: colorTheme[].bgSelection
-            else: color(0'f32, 0'f32, 0'f32, 0'f32)
-
-        - UiText.new:
-          x = 10
-          centerY = parent.center
-          text = binding: locale[].tr"Paste"
-          font = font_monospace.withSize(12)
-          color = binding:
-            if root.pasteEnabled[]: colorTheme[].sText
-            else: colorTheme[].sLineNumber
-
-        on this.clicked:
-          if root.pasteEnabled[]:
-            root.editor.contextMenuItemActivated(2)
-            root.editor.closeContextMenu()
-
-  let menu = this.contextMenu
-  menu.menuX[] = menuPos.x
-  menu.menuY[] = menuPos.y
-  menu.cutEnabled[] = this.arrangement.selectedText().len > 0
-  menu.copyEnabled[] = menu.cutEnabled[]
-  menu.pasteEnabled[] = this.getClipboardText().len > 0
-  menu.visibility[] = visible
+  this.contextMenu.open(globalPos, @[
+    MenuEntry(
+      text: locale[].tr"Cut",
+      shortcut: "Ctrl+X",
+      disabled: noSelection,
+      action: proc() = this.cutSelection()
+    ),
+    MenuEntry(
+      text: locale[].tr"Copy",
+      shortcut: "Ctrl+C",
+      disabled: noSelection,
+      action: proc() = this.copySelection()
+    ),
+    MenuEntry(
+      text: locale[].tr"Paste",
+      shortcut: "Ctrl+V",
+      disabled: proc(): bool = not hasClipboard,
+      action: proc() = this.pasteClipboard()
+    ),
+  ])
 
 
 method recieve*(this: CodeEditorContent, signal: Signal) =
