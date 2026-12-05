@@ -1,10 +1,13 @@
 ## file tree panel like in VSCode: shows the directory tree of the workspace
-## root, folders are expanded/collapsed by click, files are opened by click
+## root, folders are expanded/collapsed by click, files are opened by click,
+## right-click opens the file operations menu (create, cut, copy, rename,
+## delete, paste)
 
-import std/[os, algorithm]
+import std/[os, algorithm, strutils]
 import pkg/sigui/[uibase, mouseArea, scrollArea, layouts, animations, windowCreation]
-import pkg/toscel/[fonts, icons, transitions, colors, label]
-import ../logic/[configuration, file_openers]
+import pkg/toscel/[fonts, icons, transitions, colors, label, contextMenu, menuBar,
+                   modalOverlay, panel, lineEdit, button, focus]
+import ../logic/[configuration, file_openers, fileops]
 import ./breadcrumbs
 
 type
@@ -18,6 +21,13 @@ type
     depth: int
     expanded: bool
 
+  NameDialogKind* = enum
+    ## what the name input dialog (shared by rename, new file and new folder)
+    ## asks for
+    ndkRename
+    ndkNewFile
+    ndkNewDir
+
   FileTree* = ref object of Uiobj
     rootPath*: Property[string]
       ## directory the tree displays
@@ -29,6 +39,26 @@ type
       ## paths of folders that show their children, relative to the tree root:
       ##   "dirname" expands <root>/dirname
       ##   "path/to/dirname" expands <root>/path/to/dirname
+
+    contextMenu: ContextMenu
+      ## context menu opened by right-click on an entry
+
+    revision: Property[int] = 0.property
+      ## incremented after file operations, rebuilds the tree on change
+
+    # the name input dialog (rename / new file / new folder)
+    nameDialog: ModalOverlay
+    nameEdit: LineEdit
+    nameDialogKind: NameDialogKind
+    nameDialogTarget: string
+      ## for rename: the path of the entry; for new file/folder: the directory
+      ## to create the entry in
+    nameDialogTitle: Property[string] = "".property
+
+    # the delete confirmation dialog
+    deleteDialog: ModalOverlay
+    deleteTarget: string
+    deleteConfirmText: Property[string] = "".property
 
 registerComponent FileTree
 
@@ -81,6 +111,30 @@ proc visibleEntries(dir: string, dirRel: string, depth: int, expandedDirs: seq[s
   result.add sorted files
 
 
+proc openNameDialog(this: FileTree, kind: NameDialogKind, target, title, initial: string) =
+  ## opens the name input dialog for rename / new file / new folder
+  this.nameDialogKind = kind
+  this.nameDialogTarget = target
+  this.nameDialogTitle[] = title
+  this.nameEdit.text[] = initial
+  this.nameDialog.opened[] = true
+  setFocus this.nameEdit
+
+
+proc confirmNameDialog(this: FileTree) =
+  ## applies the name input dialog: renames the entry or creates a new file
+  ## or folder; closes the dialog and rebuilds the tree on success
+  let name = this.nameEdit.text[].strip
+  var done = false
+  case this.nameDialogKind
+  of ndkRename: done = fileops.rename(this.nameDialogTarget, name)
+  of ndkNewFile: done = fileops.createFile(this.nameDialogTarget, name)
+  of ndkNewDir: done = fileops.createDir(this.nameDialogTarget, name)
+  if done:
+    this.nameDialog.opened[] = false
+    this.revision[] = this.revision[] + 1
+
+
 method init(this: FileTree) =
   procCall this.super.init()
 
@@ -124,8 +178,8 @@ method init(this: FileTree) =
         if this.scrollH[] > 0:
           this.targetY[] = this.targetY[].clamp(0, (this.scrollH[] - this.h[]).max(0))
 
-      --- Layout.col:  # the tree, recreated when the root, opened file, folders or language change
-        <--- {update}: root.rootPath[]; root.expandedDirs[]; config.language[]
+      --- Layout.col:  # the tree, recreated when the root, opened file, folders, language or file operations change
+        <--- {update}: root.rootPath[]; root.expandedDirs[]; config.language[]; root.revision[]
 
         var entries: seq[TreeEntry]
         try:
@@ -200,6 +254,60 @@ method init(this: FileTree) =
               else:
                 root.fileOpener[].open(Location(path: entry.path.absolutePath))
 
+            # right-click opens the file operations context menu; the right
+            # button is not in acceptedButtons, so it doesn't affect the
+            # pressed/clicked state of the row, but the event still reaches
+            # this area through mouseButton while it is hovered
+            on this.mouseButton:
+              if e.button == MouseButton.right and e.pressed:
+                let entryPathAbs = entry.path.absolutePath
+                var entries: seq[MenuEntry]
+
+                if entry.isDir:
+                  entries.add MenuEntry(
+                    text: locale[].tr"New folder",
+                    action: proc() =
+                      root.openNameDialog(ndkNewDir, entryPathAbs, locale[].tr"New folder", ""))
+                  entries.add MenuEntry(
+                    text: locale[].tr"New file",
+                    action: proc() =
+                      root.openNameDialog(ndkNewFile, entryPathAbs, locale[].tr"New file", ""))
+                  entries.add menuSeparator()
+
+                entries.add MenuEntry(
+                  text: locale[].tr"Cut",
+                  action: proc() = fileops.cut(entryPathAbs))
+                entries.add MenuEntry(
+                  text: locale[].tr"Copy",
+                  action: proc() = fileops.copy(entryPathAbs))
+
+                if entry.isDir:
+                  entries.add MenuEntry(
+                    text: locale[].tr"Paste",
+                    disabled: proc(): bool =
+                      # nothing to paste, or a cut entry pasted into its own
+                      # directory would be a no-op
+                      fileops.clipboard.path.len == 0 or
+                      (fileops.clipboard.isCut and
+                       fileops.clipboard.path.parentDir == entryPathAbs),
+                    action: proc() =
+                      if fileops.paste(entryPathAbs):
+                        root.revision[] = root.revision[] + 1)
+                entries.add menuSeparator()
+
+                entries.add MenuEntry(
+                  text: locale[].tr"Rename",
+                  action: proc() =
+                    root.openNameDialog(ndkRename, entryPathAbs, locale[].tr"Rename", entry.name))
+                entries.add MenuEntry(
+                  text: locale[].tr"Delete",
+                  action: proc() =
+                    root.deleteTarget = entryPathAbs
+                    root.deleteConfirmText[] = locale[].tr"Delete" & " " & entry.name & "?"
+                    root.deleteDialog.opened[] = true)
+
+                root.contextMenu.openAtMouse(entries)
+
         # the rebuild replaces every row with new MouseAreas that haven't seen
         # any real mouse move event yet, so a row doesn't know the cursor is
         # over it and silently swallows the click that rebuilt the tree (e.g.
@@ -212,3 +320,75 @@ method init(this: FileTree) =
           mouseMove[] = MouseMoveEvent(window: win.siwinWindow, pos: win.mouseState.pos,
             kind: MouseMoveKind.move)
           win.recieve(WindowEvent(sender: win, event: mouseMove))
+
+    # the context menu is a sibling of the scroll area (not of the rows), so
+    # it is not clipped by the scroll area and survives row rebuilds
+    - ContextMenu.new as this.contextMenu:
+      discard
+
+    # the dialogs are pinned to the top layer, so they cover the whole window
+    # including the editor pane (the file tree is added before the editor)
+    - ModalOverlay.new as this.nameDialog:
+      layer = after root.root
+
+      + this.content:
+        w = 320
+        h = 160
+
+      - Panel.new:
+        this.fill(parent)
+        header = binding: root.nameDialogTitle[]
+
+        - Layout(col(), align = center, gap = 10):
+          this.centerIn(parent)
+
+          - LineEdit.new as root.nameEdit:
+            w = 260
+
+            # enter confirms the name, escape closes the dialog (handled by
+            # the modal overlay itself)
+            this.textArea.keyDown.connectTo root, event:
+              if event.key == Key.enter:
+                root.confirmNameDialog()
+
+          - Layout.row(gap = 10):
+            - Button.new:
+              text = binding: locale[].tr"Cancel"
+              on this.activated:
+                root.nameDialog.opened[] = false
+
+            - Button.new:
+              text = binding: locale[].tr"OK"
+              on this.activated:
+                root.confirmNameDialog()
+
+    - ModalOverlay.new as this.deleteDialog:
+      layer = after root.root
+
+      + this.content:
+        w = 320
+        h = 150
+
+      - Panel.new:
+        this.fill(parent)
+        header = binding: locale[].tr"Delete"
+
+        - Layout(col(), align = center, gap = 10):
+          this.centerIn(parent)
+
+          - Label.new:
+            text = binding: root.deleteConfirmText[]
+
+          - Layout.row(gap = 10):
+            - Button.new:
+              text = binding: locale[].tr"Cancel"
+              on this.activated:
+                root.deleteDialog.opened[] = false
+
+            - Button.new:
+              text = binding: locale[].tr"Delete"
+              accent = true
+              on this.activated:
+                root.deleteDialog.opened[] = false
+                if fileops.delete(root.deleteTarget):
+                  root.revision[] = root.revision[] + 1
