@@ -1,7 +1,9 @@
 ## file system operations for the file tree: cut/copy clipboard with paste,
 ## rename, delete, creating files and folders.
-## operations return false on failure (invalid name, name taken, file system
-## error) instead of raising, so the caller can decide how to report it.
+## rename/delete/createFile/createDir return an error message instead of
+## raising: "" means success, anything else is why the operation failed
+## (invalid name, name taken, file system error), so the caller can show it
+## to the user. clipboard operations (cut/copy/paste) still return bool.
 
 import std/[os, strutils]
 
@@ -45,9 +47,11 @@ proc uniquePath*(dir, name: string): string =
 
 
 proc isValidName*(name: string): bool =
+  ## a single path segment that can be created on Windows and everywhere else
   if name.len == 0 or name == "." or name == "..": return false
+  if name[^1] in {' ', '.'}: return false
   for c in name:
-    if c in {'/', '\0'}: return false
+    if c in {'<', '>', ':', '"', '/', '\\', '|', '?', '*'}: return false
   true
 
 
@@ -84,50 +88,54 @@ proc paste*(destDir: string): bool =
     return false
 
 
-proc rename*(path, newName: string): bool =
+proc rename*(path, newName: string): string =
   ## renames the entry at `path` to `newName` within its directory;
-  ## fails when the name is invalid or already taken there
-  if not isValidName(newName): return false
+  ## returns "" on success, or an error message when the name is invalid,
+  ## already taken there, or the file system operation fails
+  if not isValidName(newName): return "Invalid name"
   let target = path.parentDir / newName
-  if target == path: return true
-  if fileExists(target) or dirExists(target): return false
+  if target == path: return ""
+  if fileExists(target) or dirExists(target): return "Name already taken"
   try:
     moveEntry(path, target)
-    return true
-  except CatchableError:
-    return false
+    return ""
+  except CatchableError as exc:
+    return exc.msg
 
 
-proc delete*(path: string): bool =
-  ## deletes a file or a folder with all its content
-  if not dirExists(path) and not fileExists(path): return false
+proc delete*(path: string): string =
+  ## deletes a file or a folder with all its content; returns "" on success,
+  ## or an error message when the entry doesn't exist or the removal fails
+  if not dirExists(path) and not fileExists(path): return "Entry not found"
   try:
     if dirExists(path): removeDir(path)
     else: removeFile(path)
-    return true
-  except CatchableError:
-    return false
+    return ""
+  except CatchableError as exc:
+    return exc.msg
 
 
-proc createFile*(dir, name: string): bool =
-  ## creates an empty file `dir/name`; fails when the name is invalid or taken
-  if not isValidName(name): return false
+proc createFile*(dir, name: string): string =
+  ## creates an empty file `dir/name`; returns "" on success, or an error
+  ## message when the name is invalid, already taken, or writing fails
+  if not isValidName(name): return "Invalid name"
   let target = dir / name
-  if fileExists(target) or dirExists(target): return false
+  if fileExists(target) or dirExists(target): return "Name already taken"
   try:
     writeFile(target, "")
-    return true
-  except CatchableError:
-    return false
+    return ""
+  except CatchableError as exc:
+    return exc.msg
 
 
-proc createDir*(dir, name: string): bool =
-  ## creates a folder `dir/name`; fails when the name is invalid or taken
-  if not isValidName(name): return false
+proc createDir*(dir, name: string): string =
+  ## creates a folder `dir/name`; returns "" on success, or an error
+  ## message when the name is invalid, already taken, or creation fails
+  if not isValidName(name): return "Invalid name"
   let target = dir / name
-  if fileExists(target) or dirExists(target): return false
+  if fileExists(target) or dirExists(target): return "Name already taken"
   try:
     createDir(target)
-    return true
-  except CatchableError:
-    return false
+    return ""
+  except CatchableError as exc:
+    return exc.msg

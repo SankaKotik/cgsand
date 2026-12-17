@@ -4,9 +4,9 @@
 ## delete, paste)
 
 import std/[os, algorithm, strutils]
-import pkg/sigui/[uibase, mouseArea, scrollArea, layouts, animations, windowCreation]
+import pkg/sigui/[uibase, events, mouseArea, scrollArea, layouts, animations, windowCreation]
 import pkg/toscel/[fonts, icons, transitions, colors, label, contextMenu, menuBar,
-                   modalOverlay, panel, lineEdit, button, focus]
+                   modalOverlay, lineEdit, button, focus]
 import ../logic/[configuration, file_openers, fileops]
 import ./breadcrumbs
 
@@ -21,12 +21,13 @@ type
     depth: int
     expanded: bool
 
-  NameDialogKind* = enum
-    ## what the name input dialog (shared by rename, new file and new folder)
-    ## asks for
-    ndkRename
-    ndkNewFile
-    ndkNewDir
+  PromptKind* = enum
+    ## what the file operations dialog (shared by new file, new folder,
+    ## rename and delete) asks for
+    pkNewFile
+    pkNewFolder
+    pkRename
+    pkDelete
 
   FileTree* = ref object of Uiobj
     rootPath*: Property[string]
@@ -46,19 +47,21 @@ type
     revision: Property[int] = 0.property
       ## incremented after file operations, rebuilds the tree on change
 
-    # the name input dialog (rename / new file / new folder)
-    nameDialog: ModalOverlay
-    nameEdit: LineEdit
-    nameDialogKind: NameDialogKind
-    nameDialogTarget: string
-      ## for rename: the path of the entry; for new file/folder: the directory
-      ## to create the entry in
-    nameDialogTitle: Property[string] = "".property
-
-    # the delete confirmation dialog
-    deleteDialog: ModalOverlay
-    deleteTarget: string
-    deleteConfirmText: Property[string] = "".property
+    # the file operations dialog (new file / new folder / rename / delete)
+    promptKind: PromptKind
+    promptTarget: string
+      ## for new file/folder: the directory to create the entry in;
+      ## for rename/delete: the path of the entry
+    promptOpened: Property[bool] = false.property
+    promptTitle: Property[string] = "".property
+    promptPlaceholder: Property[string] = "".property
+    promptMessage: Property[string] = "".property
+      ## the question shown by the delete dialog, entry name included
+    promptConfirmText: Property[string] = "".property
+    promptName: Property[string] = "".property
+      ## the line edit's text, kept in sync while typing
+    promptError: Property[string] = "".property
+      ## validation or file system error, shown under the input
 
 registerComponent FileTree
 
@@ -111,28 +114,78 @@ proc visibleEntries(dir: string, dirRel: string, depth: int, expandedDirs: seq[s
   result.add sorted files
 
 
-proc openNameDialog(this: FileTree, kind: NameDialogKind, target, title, initial: string) =
-  ## opens the name input dialog for rename / new file / new folder
-  this.nameDialogKind = kind
-  this.nameDialogTarget = target
-  this.nameDialogTitle[] = title
-  this.nameEdit.text[] = initial
-  this.nameDialog.opened[] = true
-  setFocus this.nameEdit
+proc openPrompt(this: FileTree, kind: PromptKind, target: string, initialName = "", isDir = false) =
+  ## opens the file operations dialog for new file / new folder / rename /
+  ## delete; `target` is the directory to create in, or the entry's path
+  this.promptKind = kind
+  this.promptTarget = target
+  this.promptName[] = initialName
+  this.promptError[] = ""
+
+  case kind
+  of pkNewFile:
+    this.promptTitle[] = locale[].tr"New file"
+    this.promptPlaceholder[] = locale[].tr"File name"
+    this.promptConfirmText[] = locale[].tr"Create"
+  of pkNewFolder:
+    this.promptTitle[] = locale[].tr"New folder"
+    this.promptPlaceholder[] = locale[].tr"Folder name"
+    this.promptConfirmText[] = locale[].tr"Create"
+  of pkRename:
+    this.promptTitle[] = locale[].tr"Rename"
+    this.promptConfirmText[] = locale[].tr"Rename"
+  of pkDelete:
+    this.promptTitle[] = if isDir: locale[].tr"Delete folder" else: locale[].tr"Delete file"
+    this.promptMessage[] = (if isDir: locale[].tr"Delete this folder?"
+                            else: locale[].tr"Delete this file?") & " " & target.splitPath.tail
+    this.promptConfirmText[] = locale[].tr"Delete"
+
+  this.promptOpened[] = true
 
 
-proc confirmNameDialog(this: FileTree) =
-  ## applies the name input dialog: renames the entry or creates a new file
-  ## or folder; closes the dialog and rebuilds the tree on success
-  let name = this.nameEdit.text[].strip
-  var done = false
-  case this.nameDialogKind
-  of ndkRename: done = fileops.rename(this.nameDialogTarget, name)
-  of ndkNewFile: done = fileops.createFile(this.nameDialogTarget, name)
-  of ndkNewDir: done = fileops.createDir(this.nameDialogTarget, name)
-  if done:
-    this.nameDialog.opened[] = false
+proc confirmPrompt(this: FileTree) =
+  ## applies the dialog: creates, renames or deletes the entry; closes it and
+  ## rebuilds the tree on success, shows the error message on failure
+  if not this.promptOpened[]: return
+
+  if this.promptKind == pkDelete:
+    let err = fileops.delete(this.promptTarget)
+    if err.len > 0:
+      this.promptError[] = err
+      return
+    this.promptOpened[] = false
     this.revision[] = this.revision[] + 1
+    return
+
+  let name = this.promptName[].strip
+
+  # the checks below mirror fileops', so the dialog can show a translated
+  # message instead of the raw error; the operation repeats them itself
+  if not fileops.isValidName(name):
+    this.promptError[] = (if this.promptKind == pkNewFile: locale[].tr"Enter a file name"
+                          elif this.promptKind == pkNewFolder: locale[].tr"Enter a folder name"
+                          else: locale[].tr"Enter a new name")
+    return
+
+  let target = (if this.promptKind == pkRename: this.promptTarget.parentDir / name
+                else: this.promptTarget / name)
+  # renaming to the current name is not an error
+  if (fileExists(target) or dirExists(target)) and
+      not (this.promptKind == pkRename and target == this.promptTarget):
+    this.promptError[] = (if this.promptKind == pkNewFolder: locale[].tr"A folder with this name already exists"
+                          elif this.promptKind == pkRename: locale[].tr"An item with this name already exists"
+                          else: locale[].tr"A file with this name already exists")
+    return
+
+  let err = (if this.promptKind == pkNewFile: fileops.createFile(this.promptTarget, name)
+              elif this.promptKind == pkNewFolder: fileops.createDir(this.promptTarget, name)
+              else: fileops.rename(this.promptTarget, name))
+  if err.len > 0:
+    this.promptError[] = err
+    return
+
+  this.promptOpened[] = false
+  this.revision[] = this.revision[] + 1
 
 
 method init(this: FileTree) =
@@ -266,12 +319,10 @@ method init(this: FileTree) =
                 if entry.isDir:
                   entries.add MenuEntry(
                     text: locale[].tr"New folder",
-                    action: proc() =
-                      root.openNameDialog(ndkNewDir, entryPathAbs, locale[].tr"New folder", ""))
+                    action: proc() = root.openPrompt(pkNewFolder, entryPathAbs))
                   entries.add MenuEntry(
                     text: locale[].tr"New file",
-                    action: proc() =
-                      root.openNameDialog(ndkNewFile, entryPathAbs, locale[].tr"New file", ""))
+                    action: proc() = root.openPrompt(pkNewFile, entryPathAbs))
                   entries.add menuSeparator()
 
                 entries.add MenuEntry(
@@ -297,14 +348,10 @@ method init(this: FileTree) =
 
                 entries.add MenuEntry(
                   text: locale[].tr"Rename",
-                  action: proc() =
-                    root.openNameDialog(ndkRename, entryPathAbs, locale[].tr"Rename", entry.name))
+                  action: proc() = root.openPrompt(pkRename, entryPathAbs, entry.name))
                 entries.add MenuEntry(
                   text: locale[].tr"Delete",
-                  action: proc() =
-                    root.deleteTarget = entryPathAbs
-                    root.deleteConfirmText[] = locale[].tr"Delete" & " " & entry.name & "?"
-                    root.deleteDialog.opened[] = true)
+                  action: proc() = root.openPrompt(pkDelete, entryPathAbs, isDir = entry.isDir))
 
                 root.contextMenu.openAtMouse(entries)
 
@@ -326,69 +373,101 @@ method init(this: FileTree) =
     - ContextMenu.new as this.contextMenu:
       discard
 
-    # the dialogs are pinned to the top layer, so they cover the whole window
+    # the dialog is pinned to the top layer, so it covers the whole window
     # including the editor pane (the file tree is added before the editor)
-    - ModalOverlay.new as this.nameDialog:
+    - ModalOverlay.new:
       layer = after root.root
+      opened = binding: root.promptOpened[]
+
+      # closing via escape or a click outside of the content does not go
+      # through the flag, so sync it back
+      on this.opened.changed:
+        if not this.opened[]:
+          root.promptOpened[] = false
+
+      # enter confirms the dialog, the same way the button does
+      on this.gotSignal:
+        if root.promptOpened[] and
+            e of WindowEvent and e.WindowEvent.event of KeyEvent:
+          let keyEvent = (ref KeyEvent)(e.WindowEvent.event)
+          if keyEvent.pressed and keyEvent.key == Key.enter:
+            e.WindowEvent.handled = true
+            root.confirmPrompt()
 
       + this.content:
-        w = 320
-        h = 160
+        w = 440
+        h = 176
 
-      - Panel.new:
-        this.fill(parent)
-        header = binding: root.nameDialogTitle[]
+      --- Uiobj.new:  # recreated on open and on language change
+        <--- {update}: root.promptOpened[]; config.language[]
 
-        - Layout(col(), align = center, gap = 10):
-          this.centerIn(parent)
+        # the guard also keeps setFocus from stealing focus while closed
+        if root.promptOpened[]:
+          this.fill(parent.content)
 
-          - LineEdit.new as root.nameEdit:
-            w = 260
+          - UiRect.new:
+            this.fill(parent)
+            radius = 8
+            color = binding: colorTheme[].bgOverlay
 
-            # enter confirms the name, escape closes the dialog (handled by
-            # the modal overlay itself)
-            this.textArea.keyDown.connectTo root, event:
-              if event.key == Key.enter:
-                root.confirmNameDialog()
+          - UiRectBorder.new:
+            layer = after parent
+            this.fill(parent)
+            radius = 8
+            borderWidth = 1
+            color = binding: colorTheme[].borderOverlay
 
-          - Layout.row(gap = 10):
-            - Button.new:
-              text = binding: locale[].tr"Cancel"
-              on this.activated:
-                root.nameDialog.opened[] = false
+          - Label.new:  # title
+            left = parent.left + 16
+            centerY = parent.top + 28
+            text = binding: root.promptTitle[]
+            fontSize = 16
+            color = binding: colorTheme[].sText
 
-            - Button.new:
-              text = binding: locale[].tr"OK"
-              on this.activated:
-                root.confirmNameDialog()
+          if root.promptKind != pkDelete:
+            - LineEdit.new:
+              left = parent.left + 16
+              right = parent.right - 16
+              top = parent.top + 52
+              placeholder = binding: root.promptPlaceholder[]
+              text = root.promptName[]
+              root.promptName[] = binding: this.text[]
+              valid = binding: root.promptError[].len == 0
 
-    - ModalOverlay.new as this.deleteDialog:
-      layer = after root.root
+              on this.textArea.textEdited:
+                root.promptError[] = ""
 
-      + this.content:
-        w = 320
-        h = 150
+              setFocus this
+          else:
+            - Label.new:  # the question, with the entry name
+              left = parent.left + 16
+              right = parent.right - 16
+              top = parent.top + 58
+              text = binding: root.promptMessage[]
+              fontSize = 14
+              color = binding: colorTheme[].sText
 
-      - Panel.new:
-        this.fill(parent)
-        header = binding: locale[].tr"Delete"
+          - Label.new:  # error, empty when there is none
+            left = parent.left + 16
+            right = parent.right - 16
+            top = parent.top + 96
+            text = binding: root.promptError[]
+            fontSize = 13
+            color = binding: colorTheme[].sError
 
-        - Layout(col(), align = center, gap = 10):
-          this.centerIn(parent)
+          - Button.new as confirmButton:
+            right = parent.right - 16
+            bottom = parent.bottom - 16
+            text = binding: root.promptConfirmText[]
+            accent = true
 
-          - Label.new:
-            text = binding: root.deleteConfirmText[]
+            on this.activated:
+              root.confirmPrompt()
 
-          - Layout.row(gap = 10):
-            - Button.new:
-              text = binding: locale[].tr"Cancel"
-              on this.activated:
-                root.deleteDialog.opened[] = false
+          - Button.new:
+            right = confirmButton.left - 8
+            bottom = parent.bottom - 16
+            text = binding: locale[].tr"Cancel"
 
-            - Button.new:
-              text = binding: locale[].tr"Delete"
-              accent = true
-              on this.activated:
-                root.deleteDialog.opened[] = false
-                if fileops.delete(root.deleteTarget):
-                  root.revision[] = root.revision[] + 1
+            on this.activated:
+              root.promptOpened[] = false

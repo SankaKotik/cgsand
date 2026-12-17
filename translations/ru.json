@@ -304,8 +304,44 @@
     "Cancel": {
       "": "Отмена"
     },
-    "OK": {
-      "": "ОК"
+    "Delete file": {
+      "": "Удалить файл"
+    },
+    "Delete folder": {
+      "": "Удалить папку"
+    },
+    "File name": {
+      "": "Имя файла"
+    },
+    "Folder name": {
+      "": "Имя папки"
+    },
+    "Create": {
+      "": "Создать"
+    },
+    "Enter a file name": {
+      "": "Введите имя файла"
+    },
+    "Enter a folder name": {
+      "": "Введите имя папки"
+    },
+    "Enter a new name": {
+      "": "Введите новое имя"
+    },
+    "A file with this name already exists": {
+      "": "Файл с таким именем уже существует"
+    },
+    "A folder with this name already exists": {
+      "": "Папка с таким именем уже существует"
+    },
+    "An item with this name already exists": {
+      "": "Элемент с таким именем уже существует"
+    },
+    "Delete this file?": {
+      "": "Удалить этот файл?"
+    },
+    "Delete this folder?": {
+      "": "Удалить эту папку?"
     }
   },
   "src/cgsand/gui/color_picker.nim": {
