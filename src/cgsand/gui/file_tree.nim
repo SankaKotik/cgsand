@@ -188,6 +188,22 @@ proc confirmPrompt(this: FileTree) =
   this.revision[] = this.revision[] + 1
 
 
+proc promptNewFile*(this: FileTree) =
+  ## opens the new-file dialog (Ctrl+Shift+N, "File - New file"); the file is
+  ## created in the folder of the currently opened file when that folder is
+  ## inside the tree root, otherwise in the tree root itself
+  if this.promptOpened[]: return
+  var dir = this.rootPath[]
+  let current = this.currentFile[]
+  if current.len > 0:
+    let parent = current.parentDir
+    if parent.len > 0 and dirExists(parent):
+      let rel = parent.absolutePath.relativePath(this.rootPath[].absolutePath)
+      if rel == "." or (not rel.startsWith("..") and not isAbsolute(rel)):
+        dir = parent
+  this.openPrompt(pkNewFile, dir)
+
+
 method init(this: FileTree) =
   procCall this.super.init()
 

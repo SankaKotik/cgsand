@@ -294,6 +294,10 @@ proc setupApp*(win: UiWindow): CgsandApp =
       # --- application shortcuts (also listed in the "Key combinations" dialog
       # and shown as hints in the menubar) ---
 
+      - (shortcut(["Ctrl+Shift+N"], "file.new", "New file")):
+        on this.activated:
+          app.fileTree.promptNewFile()
+
       - (shortcut(["Ctrl+O"], "file.open", "Open")):
         on this.activated:
           app.titleBar.openScript()
@@ -372,6 +376,14 @@ proc setupApp*(win: UiWindow): CgsandApp =
     app.codeEditor.openedFile.connectTo app.codeEditor:
       hexShown[] = false
       config.scriptFile[] = app.codeEditor.content.path[]
+
+    # the menu is rebuilt here, after the shortcuts above are registered, so
+    # the menu hints (including the new file.new one) are filled in
+    app.titleBar.rebuildMenuBar()
+
+    # the "File - New file" menu entry opens the file tree's new-file dialog
+    app.titleBar.newFileRequested.connectTo app.titleBar:
+      app.fileTree.promptNewFile()
 
     # find & replace panel for the code editor, reacts to the editor
     # Ctrl+F / Ctrl+H / F3 / Shift+F3 shortcuts

@@ -171,6 +171,9 @@
     },
     "File": {
       "": "Файл"
+    },
+    "New file": {
+      "": "Создать файл"
     }
   },
   "src/cgsand/gui/hex_editor.nim": {
@@ -206,6 +209,9 @@
     },
     "Save": {
       "": "Сохранить"
+    },
+    "New file": {
+      "": "Создать файл"
     }
   },
   "src/cgsand/lib/tutorial/l2.nim": {
